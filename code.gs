@@ -4201,7 +4201,40 @@ function lineUnlink(token) {
 
 /* ---- Webhook จาก LINE (POST ที่ /exec?k=LINE_WEBHOOK_KEY) ----
  *  Apps Script อ่านส่วนหัว X-Line-Signature ไม่ได้ จึงใช้คีย์ลับใน URL แทน และรับเฉพาะข้อความผูกบัญชี (รหัส 6 หลักใช้ครั้งเดียว/หมดอายุ 10 นาที) */
+/* ---- ช่องรับคำสั่งจากหน้าหลังบ้านบน Firebase (?api=ชื่อคำสั่ง) ----
+ * คำสั่งชุดเดียวกับที่หน้าเว็บนี้เรียกได้อยู่แล้ว สิทธิ์ตรวจในแต่ละคำสั่ง  เพิ่มคำสั่งใหม่ในหน้าเว็บต้องเพิ่มชื่อที่นี่ด้วย */
+const API_FNS_ = [
+  'getSportEvent sportCheer adminSportEventOptions adminDeptOptions supervisionRooms supervisionRoom supervisionSave supervisionDelete supervisionQueue',
+  'supervisionApprove getPlcMeetings plcSave plcDelete plcAi acadAi getSupWork adminProjectOptions getAttendanceToday attendanceKidVerify',
+  'getStudentAttendance attendanceMyClasses aiChat aiPlanDraft planAiRead aiPlanReview aiSupplyDraft aiNewsDraft studentPhoto classPhotos',
+  'studentPhotoSave studentPhotoDelete classListClasses classListGet hvExtract hvSave hvList hvGet hvNote hvDelete leaveSubmit leaveMine leaveCancel',
+  'leaveInbox leaveDecide attendanceGet attendanceSave attendanceDaily attendanceSummary sportQuickList sportQuickSave sportQuickRanks vbLiveGet',
+  'vbLiveSave vbResultSave vbLiveClear sportLive athRegList athRegSave athCheckSave athRegImport sportRoster sportRosterImport athAiParse athResultSave',
+  'athAnnounce athRegSetOpen sportLinePreview sportLineSend backupInfo backupRun backupSchedule rosterSnapshotRun rosterHistoryView areaStats',
+  'riskDashboard lineStatus lineLinkCode lineUnlink lineAdminGet lineAdminSave adminCreateTeachers adminResetTeacherPasswords adminImportRoster',
+  'recordVisit getVisitorStatistics login logout gradeSubjects gradeSubjectSave gradeSubjectDelete gradeSetStatus gradeSetStatusBulk gradeClassReport',
+  'gradeScoresGet gradeScoresSave adminStudentAccounts adminCreateStudentAccounts adminResetStudentPasswords studentLogin studentChangePassword',
+  'adminStudentPick myGrades guestOverview myDash adminImportGrades submitComplaint trackComplaint adminComplaints adminComplaintUpdate',
+  'adminComplaintDelete adminTeacherAccounts adminResetTeacherPassword adminSetUserRoles genRequestSubmit genRequestTrack genAvailability genRequestList',
+  'genRequestUpdate genRequestDelete calendarList calendarSave calendarDelete regList regSave regDelete regImportAmss outcomeInit outcomeGet outcomeSave',
+  'planInit planList planSubmit planDecide planDelete acadDashboard bigData todoToday healthInit healthClass healthSave healthOverview healthStudent',
+  'healthImport bigDataAsk improveList improveCreateAll improveSave improveUploadFile improveSetFile improveSaveMock improveCreateBase improveFollowSave',
+  'improveDelete paUploadFile paExtract paInit paList paSubmit paForward paAiRecheck paDecide paDelete visitList visitSave visitDelete',
+  'adminCreateSupplyAccounts cctvList cctvView budgetFormDocx budgetFormList aiBudgetForm budgetTrack disburseSyncRun disburseSyncSchedule disburseList',
+  'disburseUpdate supplyBundle supplyConfigSave supplyDocSave supplyDocDelete checkSession changePassword getLogs adminList adminGet adminSave',
+  'adminDelete getSettings saveSettings clearCache uploadFile planUploadFile getDashboardData'
+].join(' ').split(' ');
+function apiPost_(e) {
+  return run_(function () {
+    const fn = e.parameter.api;
+    if (API_FNS_.indexOf(fn) < 0) fail_('ไม่พบคำสั่งนี้', 'NOTFOUND');
+    let args; try { args = JSON.parse(e.postData.contents).args; } catch (err) { /* ตรวจด้านล่าง */ }
+    if (!Array.isArray(args) || args.length > 12) fail_('รูปแบบคำขอไม่ถูกต้อง', 'VALIDATION');
+    return globalThis[fn].apply(null, args);
+  });
+}
 function doPost(e) {
+  if (e && e.parameter && e.parameter.api) { const r = apiPost_(e); return ContentService.createTextOutput(JSON.stringify(r.ok ? r.data : r)); }
   try {
     const key = lineProp_('LINE_WEBHOOK_KEY');
     if (key && e && e.parameter && e.parameter.k === key && lineToken_() && e.postData && e.postData.contents) {
