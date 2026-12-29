@@ -1654,8 +1654,16 @@ function driveId(u) {
   return m ? m[1] : null;
 }
 function safeUrl(u) { u = String(u || '').trim(); return /^https?:\/\/[^\s<>"']+$/i.test(u) ? u : ''; }
+/* ข่าวและรูปข่าวเก็บที่เว็บใหม่ รูปอ้างด้วย fb:ข่าว/รูป แสดงภาพรอก่อน แล้วโหลดรูปจริงมาแทน */
+var NEWS_SITE = 'https://YOUR_FIREBASE_PROJECT.web.app/', NEWS_DOC = 'https://firestore.googleapis.com/v1/projects/YOUR_FIREBASE_PROJECT/databases/(default)/documents/schools/example/news/';
+document.addEventListener('load', function (e) {
+  var t = e.target, m = t && t.tagName === 'IMG' && /#fb:([\w-]+)\/(\w+)\/(full|thumb)$/.exec(t.src);
+  if (!m) return;
+  var from = t.src;
+  fetch(NEWS_DOC + m[1] + '/images/' + m[2] + '?mask.fieldPaths=' + m[3]).then(function (r) { return r.json(); }).then(function (d) { if (t.src === from) t.src = d.fields[m[3]].stringValue; }).catch(function () { /* คงภาพรอไว้ */ });
+}, true);
 /** ปรับขนาดภาพจาก Google Drive ให้เหมาะสมกับตำแหน่งที่แสดง */
-function sized(u, w) { u = safeUrl(u); if (!u) return ''; var id = driveId(u); return id ? 'https://lh3.googleusercontent.com/d/' + id + '=w' + (w || 800) : u; }
+function sized(u, w) { if (/^fb:[\w-]+\/\w+$/.test(u)) return PH + '#' + u + (w > 500 ? '/full' : '/thumb'); u = safeUrl(u); if (!u) return ''; var id = driveId(u); return id ? 'https://lh3.googleusercontent.com/d/' + id + '=w' + (w || 800) : u; }
 function imgTag(u, w, alt, cls, ph) {
   var src = sized(u, w) || (ph === 'avatar' ? AVATAR : ph === 'logo' ? LOGO : PH);
   return '<img ' + (cls ? 'class="' + cls + '" ' : '') + 'src="' + esc(src) + '" alt="' + esc(alt || '') + '" loading="lazy" decoding="async"' + (ph ? ' data-ph="' + ph + '"' : '') + '>';
@@ -1959,7 +1967,7 @@ function PagedList(c) {
 
 function newsItemHTML(n) {
   return '<article class="card-x news-item reveal"><a class="news-thumb" href="#" data-news="' + esc(n.ID) + '">' + imgTag(n.ImageUrl, 480, n.Title) + '</a><div class="news-body">' +
-    '<div class="news-meta">' + (n.Category ? '<span class="badge-cat">' + esc(n.Category) + '</span>' : '') + '<span><i class="fa-regular fa-calendar"></i>' + fmtD(n.PublishAt) + '</span><span><i class="fa-regular fa-eye"></i>' + nf(n.Views) + ' ครั้ง</span>' + (n.HasAttachment ? '<span><i class="fa-solid fa-paperclip"></i>มีไฟล์แนบ</span>' : '') + '</div>' +
+    '<div class="news-meta">' + (n.Category ? '<span class="badge-cat">' + esc(n.Category) + '</span>' : '') + '<span><i class="fa-regular fa-calendar"></i>' + fmtD(n.PublishAt) + '</span>' + (n.HasAttachment ? '<span><i class="fa-solid fa-paperclip"></i>มีไฟล์แนบ</span>' : '') + '</div>' +
     '<h3><a href="#" data-news="' + esc(n.ID) + '">' + esc(n.Title) + '</a></h3><p>' + esc(n.Excerpt) + '</p>' +
     '<a href="#" class="btn btn-sm btn-gold" data-news="' + esc(n.ID) + '">อ่านเพิ่มเติม <i class="fa-solid fa-arrow-right ms-1"></i></a></div></article>';
 }
@@ -2913,7 +2921,8 @@ function loadPlcMeet() {
   var box = $('#plcMeet');
   if (!box) return;
   box.innerHTML = spinner('กำลังโหลดตารางประชุม PLC...');
-  api('getPlcMeetings').then(function (r) { S.plcMeet = r; renderPlcMeet(); })
+  var tk = S.token;
+  api('getPlcMeetings', tk).then(function (r) { if (tk !== S.token) return; S.plcMeet = r; renderPlcMeet(); })
     .catch(function (e) { box.innerHTML = emptyBox(e.message, 'fa-solid fa-triangle-exclamation'); });
 }
 function renderPlcMeet() {
@@ -2930,7 +2939,7 @@ function renderPlcMeet() {
     return '<div class="mb-2"><div class="pm-week">' + PM_DAY.map(function (n, i) { return '<span class="' + (i >= x.from && i <= x.to ? 'on' : '') + '">' + n + '</span>'; }).join('') + '</div><small class="text-muted">ทุกวัน' + PM_DAYF[x.from] + (x.to > x.from ? '–' + PM_DAYF[x.to] : '') + ' เวลา ' + esc(x.time) + ' น.<br>ที่มา: ' + esc(x.title) + '</small></div>';
   }).join('') : '<p class="text-muted mb-0">ยังไม่มีคาบ PLC ในตารางสอน (เพิ่มได้ที่ช่อง "กิจกรรมครูทุกคน" ของตารางสอน)</p>') +
     '<button type="button" class="btn btn-gold w-100 mt-2" id="pmAdd"><i class="fa-solid fa-plus me-1"></i>บันทึก / วางแผนการประชุม PLC</button>' +
-    '<small class="text-muted d-block mt-1">' + (S.token ? 'ครูทุกคนเพิ่มได้ แก้ไขได้เฉพาะบันทึกของตนเอง' : 'ครูเข้าสู่ระบบก่อน แล้วกลับมาที่หน้านี้') + '</small></section>';
+    '<small class="text-muted d-block mt-1">' + (S.token ? 'ครูทุกคนเพิ่มได้ แก้ไขได้เฉพาะบันทึกของตนเอง' : 'ครูเข้าสู่ระบบก่อน เพื่อดูสรุปผลและหลักฐาน หรือเพิ่มบันทึก') + '</small></section>';
   h += '<section class="card-x dept-sec reveal"><h3 class="dept-h"><i class="fa-solid fa-list-check"></i>หัวข้อที่วางแผนไว้</h3>' + (up.length ? up.map(pmItem.bind(null, true)).join('') : '<p class="text-muted mb-0">ยังไม่มีหัวข้อที่วางแผนไว้</p>') + '</section>';
   h += '</div><section class="card-x dept-sec reveal"><h3 class="dept-h"><i class="fa-solid fa-clock-rotate-left"></i>บันทึกการประชุมที่ผ่านมา <span class="pm-chip ms-1">' + past.length + ' ครั้ง</span></h3>' +
     (past.length ? past.map(pmItem.bind(null, false)).join('') : '<p class="text-muted mb-0">ยังไม่มีบันทึกการประชุม กด "บันทึก / วางแผนการประชุม PLC" เพื่อเริ่มบันทึกครั้งแรก</p>') + '</section></div>';
@@ -3011,7 +3020,7 @@ function pmItem(isUp, m) {
     (/^https:\/\/lh3\.googleusercontent\.com\/d\/[\w-]+$/.test(lk) ? '<img class="pm-ph" src="' + esc(lk) + '" alt="ภาพวงประชุม PLC: ' + esc(m.Topic) + '" loading="lazy">' : '') +
     (m.Summary ? '<p class="pm-sum">' + esc(m.Summary) + '</p>' : '') +
     '<div class="pm-act">' + (lk && lk.indexOf('https://lh3.') !== 0 ? '<a class="btn btn-outline-purple" href="' + esc(lk) + '" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-paperclip me-1"></i>หลักฐาน</a>' : '') +
-    (S.token ? '<button type="button" class="btn btn-outline-secondary" data-pme="' + esc(m.ID) + '"><i class="fa-solid fa-pen me-1"></i>แก้ไข</button><button type="button" class="btn btn-outline-danger" data-pmd="' + esc(m.ID) + '"><i class="fa-solid fa-trash"></i></button>' : '') +
+    (S.token && m.ID ? '<button type="button" class="btn btn-outline-secondary" data-pme="' + esc(m.ID) + '"><i class="fa-solid fa-pen me-1"></i>แก้ไข</button><button type="button" class="btn btn-outline-danger" data-pmd="' + esc(m.ID) + '"><i class="fa-solid fa-trash"></i></button>' : '') +
     '</div>' + (m.OwnerName ? '<small class="text-muted">บันทึกโดย ' + esc(m.OwnerName) + '</small>' : '') + '</div></div>';
 }
 function pmForm(m, preset) {
@@ -3689,12 +3698,14 @@ function openNewsletter(id) {
 
 /* รายละเอียดข่าว / กิจกรรม / ผู้บริหาร */
 function newsDetailHTML(d, preview) {
-  var share = (!preview && S.data && S.data.appUrl) ? '<button type="button" class="btn btn-sm btn-outline-purple" data-copy="' + esc(S.data.appUrl + '?news=' + encodeURIComponent(d.ID)) + '"><i class="fa-solid fa-link me-1"></i>คัดลอกลิงก์ข่าว</button>' : '';
+  var url = (window.fbOldView ? location.origin + '/' : NEWS_SITE) + '?news=' + encodeURIComponent(d.ID);
+  var more = window.fbOldView ? '' : '<a class="btn btn-purple me-2" href="' + esc(url) + '" target="_blank" rel="noopener">อ่านข่าวที่เว็บใหม่</a>';
+  var share = !preview ? '<button type="button" class="btn btn-sm btn-outline-purple" data-copy="' + esc(url) + '"><i class="fa-solid fa-link me-1"></i>คัดลอกลิงก์ข่าว</button>' : '';
   var att = safeUrl(d.AttachmentUrl) ? '<a class="btn btn-purple btn-sm me-2" href="' + esc(safeUrl(d.AttachmentUrl)) + '" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-file-arrow-down me-1"></i>' + esc(d.AttachmentName || 'ดาวน์โหลดไฟล์แนบ') + '</a>' : '';
   return (preview ? '<div class="preview-flag"><i class="fa-regular fa-eye me-1"></i>นี่คือตัวอย่างการแสดงผลก่อนเผยแพร่</div>' : '') +
     (d.ImageUrl ? imgTag(d.ImageUrl, 1200, d.Title, 'detail-cover') : '') +
-    '<div class="news-meta mb-2">' + (d.Category ? '<span class="badge-cat">' + esc(d.Category) + '</span>' : '') + '<span><i class="fa-regular fa-calendar"></i>' + (fmtD(d.PublishAt, true) || fmtD(new Date().toISOString().slice(0, 10), true)) + '</span><span><i class="fa-regular fa-eye"></i>' + nf(d.Views) + ' ครั้ง</span><span><i class="fa-regular fa-user"></i>' + esc(d.Author || 'ฝ่ายประชาสัมพันธ์') + '</span></div>' +
-    '<div class="rich">' + fmtText(d.Content) + '</div>' + galleryHTML(d.Images, d.Title) + '<div class="mt-3">' + att + share + '</div>';
+    '<div class="news-meta mb-2">' + (d.Category ? '<span class="badge-cat">' + esc(d.Category) + '</span>' : '') + '<span><i class="fa-regular fa-calendar"></i>' + (fmtD(d.PublishAt, true) || fmtD(new Date().toISOString().slice(0, 10), true)) + '</span><span><i class="fa-regular fa-user"></i>' + esc(d.Author || 'ฝ่ายประชาสัมพันธ์') + '</span></div>' +
+    '<div class="rich">' + fmtText(d.Content) + '</div>' + galleryHTML(d.Images, d.Title) + '<div class="mt-3">' + more + att + share + '</div>';
 }
 function openNews(id) {
   openModal('ข่าวประชาสัมพันธ์', spinner('กำลังโหลดข่าว...'));
@@ -3818,7 +3829,7 @@ function deepLink() {
     if (window.google && google.script && google.script.url && google.script.url.getLocation) {
       google.script.url.getLocation(function (loc) {
         var p = (loc && loc.parameter) || {};
-        if (p.news) openNews(String(p.news)); else if (p.activity) openActivity(String(p.activity)); else if (p.dept) showView('dept-' + String(p.dept)); else if (p.sport) showView('sport-' + String(p.sport));
+        if (p.news) openNews(String(p.news)); else if (p.activity) openActivity(String(p.activity)); else if (p.dept) showView('dept-' + String(p.dept)); else if (p.sport) showView('sport-' + String(p.sport)); else if (p.view) showView(String(p.view)); else if (p.login) openLogin(String(p.login));
       });
     }
   } catch (e) { /* ไม่รองรับ */ }
@@ -4310,6 +4321,7 @@ function adm(fn) {
     return r;
   }, function (e) {
     if (e && e.code === 'AUTH') { e.handled = true; sessionExpired(); }
+    if (e && e.code === 'MUSTCHANGE') e.handled = true;   /* หน้าตั้งรหัสใหม่เปิดอยู่แล้ว */
     throw e;
   });
 }
@@ -4361,6 +4373,7 @@ function setAdminBtn() {
   $('#btnAdmin').classList.toggle('d-none', !!u && !uHas(['admin', 'editor', 'supply', 'general']));
   $('#btnTeacher').classList.toggle('d-none', !!u && !uHas(['teacher', 'acadhead', 'hrhead', 'director', 'guest']));
   $('#btnStudent').classList.toggle('d-none', !!u && role !== 'student');
+  loadPlcMeet();                                                       /* หน้า PLC ที่เปิดค้างอยู่: สรุปผลเห็นเฉพาะครูที่ล็อกอิน */
 }
 
 /* หน้าต่างเข้าสู่ระบบแยก 3 โหมด: 'admin' = ผู้ดูแล/ผู้จัดการเนื้อหา, 'teacher' = ครู (เช็คชื่อ/ผลการเรียน/ห้องนิเทศ; ผู้ดูแลระบบเข้าได้ทั้งสองทาง), 'student' = นักเรียนดูผลการเรียน */
@@ -4437,7 +4450,7 @@ async function forcePassword() {
     });
     if (r.isDenied) { doLogout(); return; }
     if (r.isConfirmed) {
-      try { await adm(S.user && S.user.role === 'student' ? 'studentChangePassword' : 'changePassword', r.value.o, r.value.n); store.set('mc', ''); notifyOk('เปลี่ยนรหัสผ่านสำเร็จ'); return; }
+      try { await adm(S.user && S.user.role === 'student' ? 'studentChangePassword' : 'changePassword', r.value.o, r.value.n); store.set('mc', ''); notifyOk('เปลี่ยนรหัสผ่านสำเร็จ'); go(ADM.page); return; }
       catch (e) { if (e.handled) return; await Swal.fire({ icon: 'error', title: 'ไม่สำเร็จ', text: e.message, confirmButtonColor: '#57216D' }); }
     }
   }
@@ -8711,9 +8724,9 @@ async function openRosterImport() {
   if (!window.Swal) return;
   const r = await Swal.fire({
     title: 'นำเข้ารายชื่อนักเรียน', width: 720, showCancelButton: true, confirmButtonText: 'นำเข้า', cancelButtonText: 'ยกเลิก', confirmButtonColor: '#57216D',
-    html: '<div class="text-start small"><p class="mb-2">คัดลอกจาก Excel หรือ Google Sheets แล้ววางในช่องด้านล่าง — 1 บรรทัดต่อ 1 คน เรียงคอลัมน์:<br><b>ชั้น | เลขที่ | รหัสนักเรียน (ไม่ใส่ก็ได้) | ชื่อ-นามสกุล</b><br>บรรทัดหัวตารางจะถูกข้ามอัตโนมัติ นำเข้าได้ครั้งละไม่เกิน 600 บรรทัด</p>' +
+    html: '<div class="text-start small"><p class="mb-2">คัดลอกจาก Excel หรือ Google Sheets แล้ววางในช่องด้านล่าง — 1 บรรทัดต่อ 1 คน เรียงคอลัมน์:<br><b>ชั้น | เลขที่ | รหัสนักเรียน (ไม่ใส่ก็ได้) | ชื่อ-นามสกุล</b><br>ระบบจำนักเรียนจากรหัส ตอนเลื่อนชั้นหรือย้ายห้องต้องใส่รหัสทุกคน ประวัติจึงตามไปถูกคน<br>บรรทัดหัวตารางจะถูกข้ามอัตโนมัติ นำเข้าได้ครั้งละไม่เกิน 600 บรรทัด</p>' +
       '<textarea id="riTx" class="form-control" rows="9" style="font-family:monospace" aria-label="รายชื่อนักเรียน"></textarea>' +
-      '<div class="mt-2"><label class="me-3"><input type="radio" name="riMode" value="merge" checked> เพิ่ม/อัปเดต (ไม่ลบใคร)</label><br><label><input type="radio" name="riMode" value="replace"> แทนที่ทั้งห้อง (คนที่ไม่อยู่ในข้อมูลใหม่จะถูกปิดการใช้งาน แต่ประวัติยังอยู่)</label></div>' +
+      '<div class="mt-2"><label class="me-3"><input type="radio" name="riMode" value="merge" checked> เพิ่ม/อัปเดต (ปิดเฉพาะคนเดิมที่มีคนใหม่มาแทนเลขที่)</label><br><label><input type="radio" name="riMode" value="replace"> แทนที่ทั้งห้อง (คนที่ไม่อยู่ในข้อมูลใหม่จะถูกปิดการใช้งาน แต่ประวัติยังอยู่)</label></div>' +
       '<div class="text-muted mt-2">ข้อมูลนี้เป็นข้อมูลส่วนบุคคล จัดเก็บในชีต Roster ของโรงเรียนเท่านั้น</div></div>',
     preConfirm: function () {
       const t = $('#riTx').value; if (!t.trim()) { Swal.showValidationMessage('กรุณาวางรายชื่อก่อน'); return false; }
@@ -8784,6 +8797,7 @@ function stBadge(r) {
 
 /* ---------------------------- หน้าจอ CRUD กลาง ------------------------- */
 async function crudPage(key) {
+  if (key === 'news') { $('#admBody').innerHTML = '<div class="adm-card"><h3><i class="fa-solid fa-bullhorn"></i>ข่าวย้ายไปเว็บใหม่แล้ว</h3><p>ครูทุกคนที่แจ้งอีเมล Google ไว้เขียนข่าวและส่งตรวจได้ที่หน้าใหม่ ข่าวที่อนุมัติแล้วขึ้นเว็บนี้ภายใน 10 นาที</p><a class="btn btn-purple" href="' + NEWS_SITE + 'staff.html" target="_blank" rel="noopener">เปิดหน้าลงข่าว</a></div>'; return; }
   const cfg = E[key]; ADM.key = key; ADM.cfg = cfg;
   $('#admBody').innerHTML =
     (cfg.note ? '<div class="alert alert-light border-start border-4 small" style="border-color:var(--gold)!important"><i class="fa-solid fa-circle-info me-1" style="color:var(--gold-d)"></i>' + esc(cfg.note) + '</div>' : '') +
@@ -9378,7 +9392,7 @@ function loadSite(silent) {
     pmark('site-res');
     S.data = d; aicInit(d.aiChat);
     if (!nsHome) {
-      nsHome = PagedList({ fn: 'getNews', size: 6, list: $('#nsList'), pager: $('#nsPager'), q: $('#nsQ'), cat: $('#nsCat'), render: function (it) { return it.map(newsItemHTML).join(''); }, empty: 'ไม่พบข่าวที่ค้นหา', skel: '<div class="skel mb-3" style="height:130px"></div><div class="skel mb-3" style="height:130px"></div>', anchor: '#news' });
+      nsHome = PagedList({ fn: 'getNews', size: 6, list: $('#nsList'), pager: $('#nsPager'), q: $('#nsQ'), cat: $('#nsCat'), render: function (it) { return it.map(newsItemHTML).join(''); }, empty: window.fbOldView ? 'ไม่พบข่าวที่ค้นหา' : 'ไม่พบข่าว ดูข่าวทั้งหมดได้ที่ ' + NEWS_SITE, skel: '<div class="skel mb-3" style="height:130px"></div><div class="skel mb-3" style="height:130px"></div>', anchor: '#news' });
     }
     renderAll(d); renderHomeCal(); pmark('rendered');
     if (silent) { viewInit.news = false; viewInit.activities = false; S.per = null; S.deptCache = {}; }

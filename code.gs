@@ -17,6 +17,8 @@ const CONFIG = {
   SPREADSHEET_ID: 'ใส่_SPREADSHEET_ID_ที่นี่',      // รหัส Google Sheets (ส่วนระหว่าง /d/ และ /edit ในลิงก์)
   DRIVE_FOLDER_ID: 'ใส่_DRIVE_FOLDER_ID_ที่นี่',    // รหัสโฟลเดอร์ Google Drive (ท้ายลิงก์ folders/)
   TIMEZONE: 'Asia/Bangkok',
+  NEWS_SITE: 'https://YOUR_FIREBASE_PROJECT.web.app/',   // ข่าวเก็บที่เว็บใหม่ที่เดียว
+  NEWS_LIST: 'https://firestore.googleapis.com/v1/projects/YOUR_FIREBASE_PROJECT/databases/(default)/documents/schools/example/public/newslist',
   CACHE_TTL: 600,            // วินาที — อายุแคชข้อมูลหน้าเว็บสาธารณะ (ให้นานกว่ารอบ keepWarm 5 นาที เพื่อให้แคชไม่หมดอายุระหว่างรอบ)
   SESSION_TTL: 21600,        // วินาที — อายุเซสชันผู้ดูแล (สูงสุดที่ CacheService รองรับ = 6 ชม.)
   MAX_LOGIN_FAILS: 5,        // ใส่รหัสผ่านผิดได้กี่ครั้ง
@@ -798,8 +800,23 @@ function ser_(v) {
 function txt_(s) { return /^(?:[=+@]|-(?!\d))/.test(s) ? "'" + s : s; }
 
 /** อ่านทุกแถวของชีตเป็นอ็อบเจ็กต์ (มีแคชต่อ 1 การทำงาน) */
+/** ข่าวที่เผยแพร่แล้วจากเว็บใหม่ ในรูปแถวของชีต News เดิม  อ่านไม่ได้ใช้ชุดล่าสุดไม่เกิน 1 ชั่วโมง เพื่อไม่ให้ข่าวที่ถูกซ่อนค้างนาน */
+function newsRows_() {
+  try {
+    const list = JSON.parse(JSON.parse(UrlFetchApp.fetch(CONFIG.NEWS_LIST).getContentText()).fields.json.stringValue);
+    const rows = list.map(function (r) {
+      return { ID: r.ID, Title: r.Title, Category: r.Category, Content: r.Excerpt, ImageUrl: r.ImageUrl, Images: '', DeptID: r.DeptID, Author: r.Author, Status: 'published', Views: 0,
+        AttachmentUrl: r.HasAttachment ? CONFIG.NEWS_SITE + '?news=' + encodeURIComponent(r.ID) : '', AttachmentName: r.HasAttachment ? 'ดูไฟล์แนบที่เว็บใหม่' : '',
+        PublishAt: r.PublishAt, CreatedAt: r.PublishAt, UpdatedAt: r.PublishAt };
+    });
+    cachePut_('fbnews', rows, 3600);
+    return rows;
+  } catch (e) { console.error('newsRows: ' + e); return cacheGet_('fbnews') || []; }
+}
+
 function readRows_(name) {
   if (_rc[name]) return _rc[name];
+  if (name === 'News') return (_rc.News = newsRows_());
   const sh = sheet_(name);
   const last = sh.getLastRow();
   const out = [];
@@ -1079,6 +1096,7 @@ function auth_(token, roles) {
     s.touched = Date.now();
     cache.put('sess_' + token, JSON.stringify(s), CONFIG.SESSION_TTL);
   }
+  if (roles && s.must) fail_('กรุณาตั้งรหัสผ่านใหม่ก่อนใช้งานระบบ', 'MUSTCHANGE');
   if (roles) {
     // หลายสิทธิ์: ใช้สิทธิ์แรกของผู้ใช้ที่ส่วนนี้อนุญาต (ลำดับ admin > editor > teacher > supply) แล้วตั้งเป็น s.role ของคำขอนี้
     const have = (s.roles && s.roles.length) ? s.roles : [s.role];
@@ -1101,7 +1119,7 @@ function log_(user, action, detail) {
     rng.setNumberFormat('@');
     rng.setValues([[stamp_(), txt_(cleanText_(user, 60)), txt_(cleanText_(action, 40)), txt_(cleanText_(detail, 500))]]);
     invalidateRows_('Logs');
-    if (last > CONFIG.MAX_LOG_ROWS) sh.deleteRows(2, 1000);   // ลบบันทึกเก่าเพื่อไม่ให้ชีตใหญ่เกินไป
+    if (last > CONFIG.MAX_LOG_ROWS) logTrim_(sh);   // ลบบันทึกเก่าเพื่อไม่ให้ชีตใหญ่เกินไป
   } catch (e) { /* ไม่ให้การบันทึก Log ทำให้ระบบหยุด */ }
 }
 
@@ -1358,7 +1376,38 @@ function mapPointsList_() {
 /* ========================= API สาธารณะ (หน้าเว็บไซต์) ====================== */
 
 /** แสดงหน้าเว็บไซต์ */
+/* ---- ช่องอ่านข้อมูลสาธารณะสำหรับเว็บบน Firebase (?page=export) ----
+ * ส่งเฉพาะสิ่งที่คนทั่วไปเห็นบนเว็บอยู่แล้ว ตัดสภานักเรียน ชื่อผู้รับรางวัล และชื่อหลังคำนำหน้านักเรียนออก (PDPA) */
+function hideKidNames_(s) {
+  return s.replace(/(?:เด็กชาย|เด็กหญิง|ด\.\s?ช\.|ด\.\s?ญ\.)(?!\s*(?:และ|หรือ|อายุ|ทุก|ที่))\s*[ก-๙]+(?:\s+[ก-๙]+)?/g, 'นักเรียน');
+}
+function publicExport_() {
+  const ok = function (r) { if (!r.ok) throw new Error(r.message); return r.data; };   // ส่วนใดพังให้ล้มทั้งชุด ไม่ส่งข้อมูลขาด
+  const site = buildWebsiteData_();
+  site.achievements.forEach(function (a) { a.Recipient = ''; });
+  site.appUrl = ScriptApp.getService().getUrl();
+  site.aiChat = false;
+  delete site.generatedAt;   // เปลี่ยนทุกครั้ง ทำให้ต้องเขียนซ้ำโดยไม่จำเป็น
+  const news = live_('News').sort(function (a, b) { return timeOf_(b, 'PublishAt') - timeOf_(a, 'PublishAt'); });
+  const acts = live_('Activities').sort(function (a, b) { return timeOf_(b, 'EventDate', 'PublishAt') - timeOf_(a, 'EventDate', 'PublishAt'); });
+  const out = {
+    site: site, news: news.map(newsItem_), activities: acts.map(activityItem_),
+    personnel: personnelGroups_(), eval: evaluationsData_(), sar: sarData_(), plan: planData_(), docs: ok(getSchoolDocs()),
+    calendar: readRows_('GenCalendar').filter(function (r) { return String(r.Public).toUpperCase() === 'TRUE'; })
+      .map(function (r) { const o = calRowOut_(r); delete o.Owner; delete o.Note; delete o.ReqRef; delete o.Public; return o; })
+  };
+  news.forEach(function (r) { out['news_' + r.ID] = ok(getNewsDetail(r.ID, false)); });
+  acts.forEach(function (r) { out['act_' + r.ID] = ok(getActivityDetail(r.ID, false)); });
+  readRows_('Departments').filter(function (r) { return r.Status === 'published'; }).forEach(function (r) {
+    const d = departmentPage_(r.ID); d.council = null; out['dept_' + r.ID] = d;
+  });
+  return JSON.parse(hideKidNames_(JSON.stringify(out)));
+}
+
 function doGet(e) {
+  if (e && e.parameter && e.parameter.page === 'export') {
+    return ContentService.createTextOutput(JSON.stringify(run_(function () { return cached_('export', CONFIG.CACHE_TTL, publicExport_); }))).setMimeType(ContentService.MimeType.JSON);
+  }
   let title = 'เว็บไซต์โรงเรียน';
   try {
     const st = getSettingsCached_();
@@ -1442,13 +1491,11 @@ function getNewsDetail(id, countView) {
     id = cleanText_(id, 40);
     const r = findBy_('News', 'ID', id);
     if (!r || !isLive_(r)) fail_('ไม่พบข่าวที่ต้องการ หรือยังไม่ถึงกำหนดเผยแพร่', 'NOTFOUND');
-    let views = num_(r.Views);
-    if (countView && rateHit_('view_' + id, 30, 60)) { const v = bumpViews_('News', id); if (v) views = v; }
     const t = typed_(ENTITIES.news, r, false);
     return {
       ID: t.ID, Title: t.Title, Category: t.Category, Content: t.Content, ImageUrl: t.ImageUrl, Images: t.Images,
       AttachmentUrl: t.AttachmentUrl, AttachmentName: t.AttachmentName, PublishAt: t.PublishAt || t.CreatedAt,
-      Views: views, Author: t.Author
+      Views: 0, Author: t.Author
     };
   });
 }
@@ -1923,6 +1970,7 @@ function supervisionSave(token, input) {
     if (SUP_KINDS_.indexOf(kind) < 0) fail_('ประเภทรายการไม่ถูกต้อง', 'VALIDATION');
     const year = String(input.Year || supYear_()).replace(/[^\d]/g, '').slice(0, 4);
     if (year.length !== 4) fail_('ปีการศึกษาไม่ถูกต้อง', 'VALIDATION');
+    if (sup && s.role !== 'admin' && username.toLowerCase() === String(s.username).toLowerCase() && (kind === 'visit' || kind === 'observe' || (kind === 'pdca' && input.Stage === 'check'))) fail_('บันทึกผลนิเทศของตัวเองไม่ได้ ต้องให้ผู้นิเทศคนอื่นบันทึก', 'FORBIDDEN');
     let round = '', stage = '', score = '', link = '';
     if (kind === 'pdca' || kind === 'observe' || kind === 'visit') {
       round = Math.round(num_(input.Round));
@@ -2029,8 +2077,12 @@ function supWorkData_() {
 /* ---------- วง PLC: คาบ PLC จากตารางสอน + บันทึกการประชุม (ครูทุกคนเพิ่มได้) ---------- */
 const PLC_ROLES_ = ['admin', 'editor', 'teacher', 'acadhead', 'hrhead', 'director', 'general', 'supply'];
 function plcOut_(r) { return { ID: r.ID, Date: String(r.Date), StartTime: r.StartTime || '', EndTime: r.EndTime || '', Topic: r.Topic, Group: r.Group || '', Leader: r.Leader || '', Summary: r.Summary || '', Link: r.Link || '', OwnerName: r.OwnerName || '' }; }
-function getPlcMeetings() {
+/** คนนอกเห็นแค่วันเวลาและหัวข้อ; ไม่ส่ง ID ให้คนนอก เพื่อไม่ให้แก้ไขทับบันทึกจริงด้วยข้อมูลที่ถูกตัด */
+function plcPublic_(r) { return { Date: r.Date, StartTime: r.StartTime, EndTime: r.EndTime, Topic: r.Topic, Group: r.Group }; }
+function getPlcMeetings(token) {
   return run_(function () {
+    let staff = false;
+    try { auth_(token, PLC_ROLES_); staff = true; } catch (e) { /* ไม่ได้ล็อกอินหรือหมดเวลา: ส่งแบบคนนอก */ }
     const slots = [];
     sortRows_(live_('Timetables'), 'Order', 'asc').forEach(function (t) {
       const per = parsePeriods_(t.Periods);
@@ -2041,7 +2093,7 @@ function getPlcMeetings() {
     let rows = [];
     try { rows = readRows_('PLCMeetings').map(plcOut_); } catch (e) { rows = []; }
     rows.sort(function (a, b) { return (a.Date + a.StartTime) < (b.Date + b.StartTime) ? 1 : -1; });
-    return { today: today_(), slots: slots, meetings: rows };
+    return { today: today_(), slots: slots, meetings: staff ? rows : rows.map(plcPublic_) };
   });
 }
 function plcSave(token, input) {
@@ -4268,7 +4320,7 @@ function adminCreateTeachers(token, text) {
     });
     if (!items.length) fail_(errors.slice(0, 5).join(' • '), 'VALIDATION');
     return withLock_(function () {
-      const used = Object.create(null);
+      const used = usedNames_();
       readRows_('Users').forEach(function (u) { used[String(u.Username).toLowerCase()] = true; });
       const known = Object.create(null);
       classTotals_().forEach(function (c) { known[c.Class] = true; });
@@ -4317,6 +4369,30 @@ function adminResetTeacherPasswords(token) {
   });
 }
 
+/** นำเข้ารายชื่อ: จับคู่ตามตัวเด็ก ไม่ใช่ตามเลขที่ ประวัติ รูป และ LINE จึงไม่ไปอยู่กับเด็กคนอื่น
+ *  รหัสตรง = คนเดิม (ย้ายห้องได้)  ไม่พบรหัสแต่เลขที่และชื่อตรง = คนเดิม  นอกนั้นเป็นเด็กใหม่ และคนที่เคยอยู่เลขที่นั้นถูกปิด */
+function rosterMatch_(existing, items, errors) {
+  const on = function (r) { return r.Status !== 'inactive'; }, nm = function (x) { return String(x).replace(/\s+/g, ''); }, seat = function (x) { return (x.Class || x.cls) + '|' + num_(x.No || x.no); };
+  const byCode = Object.create(null), bySeat = Object.create(null), used = Object.create(null), codes = Object.create(null), taken = Object.create(null);
+  existing.forEach(function (r) {
+    const c = String(r.StudentCode || '').trim(), k = seat(r);
+    if (c && (!byCode[c] || on(r) || !on(byCode[c]))) byCode[c] = r;
+    if (!bySeat[k] || on(r) || !on(bySeat[k])) bySeat[k] = r;
+  });
+  items = items.filter(function (it) {
+    if (it.code && codes[it.code]) { errors.push(it.cls + ' เลขที่ ' + it.no + ': รหัสนักเรียนซ้ำในข้อมูลที่วาง'); taken[seat(it)] = true; return false; }
+    if (it.code) { codes[it.code] = true; it.ex = byCode[it.code]; if (it.ex) used[it.ex.ID] = true; } return true;
+  });
+  items = items.filter(function (it) {
+    const r = it.ex ? null : bySeat[seat(it)]; if (!r || used[r.ID]) return true;
+    if (nm(r.Name) === nm(it.name)) { it.ex = r; used[r.ID] = true; return true; }
+    if (!it.code && on(r)) { errors.push(it.cls + ' เลขที่ ' + it.no + ': ชื่อไม่ตรงกับคนเดิม กรุณาใส่รหัสนักเรียน'); taken[seat(it)] = true; return false; }
+    return true;
+  });
+  const now = Object.create(null); items.forEach(function (it) { now[seat(it)] = true; });
+  return { items: items, off: function (r, replace) { return on(r) && !used[r.ID] && (now[seat(r)] || (replace && !taken[seat(r)])); } };
+}
+
 /** นำเข้ารายชื่อนักเรียนจากข้อความ (วางจาก Excel): ชั้น, เลขที่, [รหัสนักเรียน], ชื่อ-นามสกุล — ผู้ดูแลระบบเท่านั้น */
 function adminImportRoster(token, text, mode) {
   return run_(function () {
@@ -4343,26 +4419,23 @@ function adminImportRoster(token, text, mode) {
     });
     if (!items.length) fail_(errors.length ? errors.slice(0, 5).join(' • ') : 'ไม่พบข้อมูลรายชื่อให้นำเข้า', 'VALIDATION');
     return withLock_(function () {
-      const existing = readRows_('Roster'), byKey = Object.create(null), classes = Object.create(null);
-      existing.forEach(function (r) { byKey[r.Class + '|' + num_(r.No)] = r; });
-      items.forEach(function (it) { classes[it.cls] = true; });
+      const existing = readRows_('Roster'), classes = Object.create(null);
+      items.forEach(function (it) { classes[it.cls] = true; }); const match = rosterMatch_(existing, items, errors);
       const n = stamp_(), fresh = [], res = { added: 0, updated: 0, unchanged: 0, deactivated: 0 };
       const stampId = fmt_(new Date(), 'yyMMddHHmmss');
-      items.forEach(function (it, i) {
-        const ex = byKey[it.cls + '|' + it.no];
+      match.items.forEach(function (it, i) {
+        const ex = it.ex;
         if (!ex) {
           fresh.push({ ID: 'RS' + stampId + ('00' + i).slice(-3) + Utilities.getUuid().substring(0, 4), Class: it.cls, No: it.no, StudentCode: it.code, Name: it.name, Status: 'active', CreatedAt: n, UpdatedAt: n });
           res.added++;
-        } else if (ex.Name !== it.name || (it.code && ex.StudentCode !== it.code) || ex.Status === 'inactive') {
-          saveRow_('Roster', Object.assign({}, ex, { Name: it.name, StudentCode: it.code || ex.StudentCode, Status: ex.Status === 'suspended' ? 'suspended' : 'active', UpdatedAt: n }), ex._row);
+        } else if (ex.Class !== it.cls || num_(ex.No) !== it.no || ex.Name !== it.name || (it.code && ex.StudentCode !== it.code) || ex.Status === 'inactive') {
+          saveRow_('Roster', Object.assign({}, ex, { Class: it.cls, No: it.no, Name: it.name, StudentCode: it.code || ex.StudentCode, Status: ex.Status === 'suspended' ? 'suspended' : 'active', UpdatedAt: n }), ex._row);
           res.updated++;
         } else res.unchanged++;
       });
-      if (mode === 'replace') {
-        existing.forEach(function (r) {
-          if (classes[r.Class] && !seen[r.Class + '|' + num_(r.No)] && r.Status !== 'inactive') { setCellByHeader_('Roster', r._row, 'Status', 'inactive'); res.deactivated++; }
-        });
-      }
+      existing.forEach(function (r) {
+        if (match.off(r, mode === 'replace' && classes[r.Class])) { setCellByHeader_('Roster', r._row, 'Status', 'inactive'); res.deactivated++; }
+      });
       if (fresh.length) {
         const sh = sheet_('Roster'), cols = sh.getLastColumn();
         const heads = sh.getRange(1, 1, 1, cols).getValues()[0].map(String);
@@ -4503,7 +4576,7 @@ function login(username, password) {
     if (pwNeedsUpgrade_(u.PasswordHash)) { try { withLock_(function () { setCellByHeader_('Users', u._row, 'PasswordHash', hash_(password, u.Salt)); }); } catch (e) { /* แฮชใหม่ไม่สำเร็จ ใช้แบบเดิมต่อ */ } }
     const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
     const now = Date.now();
-    const sess = { username: u.Username, name: u.FullName, role: u.Role, roles: userRoles_(u), uid: u.UserID, iat: now, touched: now };
+    const sess = { username: u.Username, name: u.FullName, role: u.Role, roles: userRoles_(u), uid: u.UserID, iat: now, touched: now, must: String(u.MustChange).toUpperCase() === 'TRUE' };
     cache.put('sess_' + token, JSON.stringify(sess), CONFIG.SESSION_TTL);
     try { withLock_(function () { setCellByHeader_('Users', u._row, 'LastLogin', stamp_()); }); } catch (e) { /* ไม่สำคัญ */ }
     log_(u.Username, 'login', 'เข้าสู่ระบบ');
@@ -4995,7 +5068,7 @@ function studentLogin(code, password) {
     cache.remove(failKey);
     if (pwNeedsUpgrade_(a.PasswordHash)) { try { withLock_(function () { setCellByHeader_('StudentAccounts', a._row, 'PasswordHash', hash_(password, a.Salt)); }); } catch (e) { /* แฮชใหม่ไม่สำเร็จ ใช้แบบเดิมต่อ */ } }
     const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''), now = Date.now();
-    cache.put('sess_' + token, JSON.stringify({ username: a.Username, name: st.Name, role: 'student', uid: a.StudentID, iat: now, touched: now }), CONFIG.SESSION_TTL);
+    cache.put('sess_' + token, JSON.stringify({ username: a.Username, name: st.Name, role: 'student', uid: a.StudentID, iat: now, touched: now, must: String(a.MustChange).toUpperCase() === 'TRUE' }), CONFIG.SESSION_TTL);
     try { withLock_(function () { setCellByHeader_('StudentAccounts', a._row, 'LastLogin', stamp_()); }); } catch (e) { /* ไม่สำคัญ */ }
     log_(a.Username, 'login', 'นักเรียนเข้าสู่ระบบ');
     return { token: token, user: { username: a.Username, name: st.Name, role: 'student' }, mustChange: String(a.MustChange).toUpperCase() === 'TRUE' };
@@ -5004,7 +5077,7 @@ function studentLogin(code, password) {
 
 function studentChangePassword(token, oldPassword, newPassword) {
   return run_(function () {
-    const s = auth_(token, ['student']);
+    const s = auth_(token, null); if (s.role !== 'student') fail_('คุณไม่มีสิทธิ์ใช้งานส่วนนี้', 'FORBIDDEN');
     checkPassword_(newPassword);
     return withLock_(function () {
       const a = findBy_('StudentAccounts', 'StudentID', s.uid);
@@ -5014,7 +5087,7 @@ function studentChangePassword(token, oldPassword, newPassword) {
       saveRow_('StudentAccounts', Object.assign({}, a, { Salt: salt, PasswordHash: hash_(String(newPassword), salt), MustChange: 'FALSE' }), a._row);
       revokeSessions_(s.username);
       const raw = CacheService.getScriptCache().get('sess_' + token);
-      if (raw) { const me = JSON.parse(raw); me.iat = Date.now() + 1; CacheService.getScriptCache().put('sess_' + token, JSON.stringify(me), CONFIG.SESSION_TTL); }
+      if (raw) { const me = JSON.parse(raw); me.iat = Date.now() + 1; delete me.must; CacheService.getScriptCache().put('sess_' + token, JSON.stringify(me), CONFIG.SESSION_TTL); }
       log_(s.username, 'change_password', 'นักเรียนเปลี่ยนรหัสผ่าน');
       return true;
     });
@@ -5191,9 +5264,9 @@ function adminImportGrades(token, text) {
       let created = 0, updated = 0, nScores = 0, mapped = 0; const errors = [], add = [];
       order.forEach(function (code) {
         const b = bySub[code];
-        if (!isFinite(b.credit) || !isFinite(b.dm) || !isFinite(b.fm) || Math.round(b.dm + b.fm) !== 100 || b.dm < 1) { errors.push(code + ': สัดส่วนคะแนนหรือหน่วยกิตไม่ถูกต้อง'); return; }
+        if (!isFinite(b.credit) || !isFinite(b.dm) || !isFinite(b.fm) || Math.round(b.dm + b.fm) !== 100 || b.dm < 1 || b.fm < 0 || b.credit < 0 || b.credit > 1000) { errors.push(code + ': สัดส่วนคะแนนหรือหน่วยกิตไม่ถูกต้อง'); return; }
         let sub = subjects.filter(function (r) { return r.Class === cls && String(r.Year) === year && String(r.Semester) === sem && String(r.Code).toLowerCase() === code.toLowerCase(); })[0];
-        if (sub && s.role !== 'admin' && sub.Status !== 'draft' && String(sub.Teacher).toLowerCase() !== String(s.username).toLowerCase()) { errors.push(code + ': รายวิชานี้ประกาศผลแล้วและเป็นของครูท่านอื่นในระบบ ข้ามไป'); return; }
+        if (sub && s.role !== 'admin' && String(sub.Teacher).toLowerCase() !== String(s.username).toLowerCase()) { errors.push(code + ': รายวิชานี้เป็นของครูท่านอื่นในระบบ ข้ามไป'); return; }
         const tu = b.teacher ? teacherUserFor_(b.teacher, tUsers) : null;
         if (!sub) {
           const row = { ID: 'GS' + Utilities.getUuid().replace(/-/g, '').substring(0, 10), Year: year, Semester: sem, Class: cls, Code: code, Name: b.name || code, Credit: b.credit,
@@ -5205,7 +5278,8 @@ function adminImportGrades(token, text) {
         scores.forEach(function (r) { if (r.SubjectID === sub.ID) have[r.StudentID] = r; });
         b.rows.forEach(function (x) {
           if (x.d === '' && x.f === '' && x.att === '') return;
-          if (x.d !== '' && x.f !== '' && (x.d > Number(sub.DuringMax) || x.f > Number(sub.FinalMax) || x.d < 0 || x.f < 0)) { errors.push(code + ': คะแนนเกินคะแนนเต็ม'); return; }
+          const okN = function (v, max) { return v === '' || (v >= 0 && v <= max); };
+          if (!okN(x.d, Number(sub.DuringMax)) || !okN(x.f, Number(sub.FinalMax)) || !okN(x.att, 100)) { errors.push(code + ': คะแนนหรือร้อยละเวลาเรียนไม่ถูกต้อง'); return; }
           const o = { ID: sub.ID + '|' + x.id, SubjectID: sub.ID, StudentID: x.id, During: x.d, Final: x.f, UpdatedBy: s.username, UpdatedAt: n, AttPct: x.att };
           if (have[x.id]) saveRow_('GradeScores', Object.assign({}, have[x.id], o), have[x.id]._row); else add.push(o);
           if (x.d !== '' || x.f !== '') nScores++;
@@ -6767,6 +6841,7 @@ function improveList(token) {
     const items = impMerge_(impCandidates_(readRows_('SarTrend'), readRows_('ExamScores')), pl.plans), full = impFullRights_(s);
     const fm = impFollowMap_(readRows_('Supervision'), fmt_(new Date(), 'yyyy-MM'));
     items.forEach(function (x) { if (x.Plan && fm[x.Plan.ID]) x.Follow = fm[x.Plan.ID]; });
+    if (!supIsSupervisor_(s)) items.forEach(function (x) { if (x.Follow && String(x.Follow.Username || '').toLowerCase() !== String(s.username).toLowerCase()) x.Follow = Object.assign({}, x.Follow, { Detail: '', Username: '' }); });
     return { items: items, canEdit: full, sheetIssue: pl.issue, teachers: full ? supTeachers_().map(function (t) { return { username: t.username, name: t.name, classes: t.classes }; }) : [], generatedAt: stamp_() };
   });
 }
@@ -7294,7 +7369,7 @@ function adminCreateSupplyAccounts(token, text) {
     if (!names.length) fail_('กรุณากรอกชื่อ-นามสกุลอย่างน้อย 1 บรรทัด', 'VALIDATION');
     if (names.length > 20) fail_('สร้างได้ครั้งละไม่เกิน 20 บัญชี', 'VALIDATION');
     return withLock_(function () {
-      const all = readRows_('Users'), used = Object.create(null);
+      const all = readRows_('Users'), used = usedNames_();
       all.forEach(function (u) { used[String(u.Username).toLowerCase()] = true; });
       const stampId = fmt_(new Date(), 'yyMMddHHmmss'), n = stamp_(), created = [], skipped = [];
       names.forEach(function (name, i) {
@@ -7947,11 +8022,14 @@ function supplyDocSave(token, input) {
     const title = cleanText_(input.Title, 250, false);
     if (!title && kind !== 'opening') fail_('กรุณากรอกชื่อเรื่อง/รายการ', 'VALIDATION');
     const status = cleanText_(input.Status, 20, false) || 'draft';
+    if (['draft', 'ordered', 'received'].indexOf(status) < 0) fail_('สถานะไม่ถูกต้อง', 'VALIDATION');
+    if ((Array.isArray(data.items) ? data.items : []).some(function (x) { return Number(x.qty) < 0 || Number(x.price) < 0; }) || supplyTotal_(kind, data) < 0) fail_('จำนวนและราคาต้องไม่ติดลบ', 'VALIDATION');
     return withLock_(function () {
       let existing = null;
       if (input.ID) {
         existing = findBy_('SupplyDocs', 'ID', cleanText_(input.ID, 40));
         if (!existing) fail_('ไม่พบเอกสาร (อาจถูกลบไปแล้ว)', 'NOTFOUND');
+        supplyOpen_(existing);
       }
       let docNo = cleanText_(input.DocNo, 40, false);
       if (!docNo) {
@@ -7978,6 +8056,7 @@ function supplyDocDelete(token, id) {
       id = cleanText_(id, 40);
       const r = findBy_('SupplyDocs', 'ID', id);
       if (!r) fail_('ไม่พบเอกสาร (อาจถูกลบไปแล้ว)', 'NOTFOUND');
+      supplyOpen_(r);
       sheet_('SupplyDocs').deleteRow(r._row);
       invalidateRows_('SupplyDocs');
       log_(s.username, 'delete', 'เอกสารพัสดุ ' + r.Kind + ' ' + r.DocNo);
@@ -8013,7 +8092,7 @@ function changePassword(token, oldPassword, newPassword) {
       saveRow_('Users', obj, u._row);
       revokeSessions_(s.username);   // เตะเซสชันอื่นที่ยังค้างอยู่ออก
       const raw = CacheService.getScriptCache().get('sess_' + token);
-      if (raw) { const me = JSON.parse(raw); me.iat = Date.now() + 1; CacheService.getScriptCache().put('sess_' + token, JSON.stringify(me), CONFIG.SESSION_TTL); }   // เซสชันนี้ใช้ต่อได้
+      if (raw) { const me = JSON.parse(raw); me.iat = Date.now() + 1; delete me.must; CacheService.getScriptCache().put('sess_' + token, JSON.stringify(me), CONFIG.SESSION_TTL); }
       log_(s.username, 'change_password', 'เปลี่ยนรหัสผ่าน');
       return true;
     });
@@ -8076,7 +8155,9 @@ function adminGet(token, key, id) {
   });
 }
 
+function newsMoved_(key) { if (key === 'news') fail_('ข่าวย้ายไปลงที่เว็บใหม่แล้ว: ' + CONFIG.NEWS_SITE + 'staff.html', 'VALIDATION'); }
 function saveEntity_(key, input, s) {
+  newsMoved_(key);
   const E = ENTITIES[key];
   input = input || {};
   const rec = {};
@@ -8118,6 +8199,7 @@ function saveEntity_(key, input, s) {
 }
 
 function deleteEntity_(key, id, s) {
+  newsMoved_(key);
   const E = ENTITIES[key];
   return withLock_(function () {
     id = cleanText_(id, 40);
@@ -8179,6 +8261,8 @@ function saveUser_(input, s) {
     if (!existing && !pw) fail_('กรุณากำหนดรหัสผ่านสำหรับผู้ใช้ใหม่', 'VALIDATION');
     const dup = all.filter(function (u) { return String(u.Username).toLowerCase() === username && u.UserID !== id; })[0];
     if (dup) fail_('ชื่อผู้ใช้นี้ถูกใช้งานแล้ว', 'VALIDATION');
+    const old = usedNames_()[username]; if (old && old !== id) fail_('ชื่อผู้ใช้นี้เคยเป็นของบัญชีที่ลบไปแล้ว กรุณาใช้ชื่ออื่น คนใหม่จะได้ไม่เห็นข้อมูลของคนเดิม', 'VALIDATION');
+    if (existing && String(existing.Username).toLowerCase() !== username) keepName_(existing);
     if (existing) {
       const self = String(existing.Username).toLowerCase() === String(s.username).toLowerCase();
       if (self && (role !== existing.Role || status !== existing.Status)) {
@@ -8192,6 +8276,7 @@ function saveUser_(input, s) {
     const obj = Object.assign({}, existing || {});
     obj.Username = username;
     obj.FullName = fullName;
+    if (existing && role !== existing.Role) obj.ExtraRoles = '';
     obj.Role = role;
     obj.Classes = classes;
     obj.Status = status;
@@ -8225,6 +8310,7 @@ function deleteUser_(id, s) {
       const others = all.filter(function (x) { return x.UserID !== id && x.Role === 'admin' && x.Status === 'active'; }).length;
       if (!others) fail_('ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อย 1 คน', 'VALIDATION');
     }
+    keepName_(u);
     sheet_('Users').deleteRow(u._row);
     invalidateRows_('Users');
     revokeSessions_(u.Username);
@@ -8574,4 +8660,21 @@ function selfTestBudgetForm() {
     out.push(kind + ' OK');
   });
   return out.join(' | ');
+}
+
+/* ====================== ช่วยงานความปลอดภัย (v226) ====================== */
+/** ชื่อผู้ใช้ที่เคยใช้แล้ว → รหัสบัญชีเดิม */
+function usedNames_() { return Object.assign(Object.create(null), JSON.parse(PropertiesService.getScriptProperties().getProperty('USED_NAMES') || '{}')); }
+function keepName_(u) { const m = usedNames_(); m[String(u.Username).toLowerCase()] = u.UserID; PropertiesService.getScriptProperties().setProperty('USED_NAMES', JSON.stringify(m)); }
+/** ลบ 1000 แถวเก่าของผู้ใช้ที่มีบันทึกมากที่สุด */
+function logTrim_(sh) {
+  const n = sh.getLastRow() - 1, all = sh.getRange(2, 1, n, 4).getValues(), count = Object.create(null);
+  all.forEach(function (r) { count[r[1]] = (count[r[1]] || 0) + 1; });
+  const top = Object.keys(count).sort(function (a, b) { return count[b] - count[a]; })[0]; let drop = Math.min(1000, count[top]);
+  const keep = all.filter(function (r) { return !(r[1] === top && drop-- > 0); });
+  const g = sh.getRange(2, 1, keep.length, 4); g.setNumberFormat('@'); g.setValues(keep); sh.deleteRows(keep.length + 2, n - keep.length); invalidateRows_('Logs');
+}
+function supplyOpen_(r) {
+  let d = {}; try { d = JSON.parse(r.DataJSON || '{}') || {}; } catch (e) { d = {}; }
+  if (d.paid) fail_('เอกสารนี้จ่ายเงินแล้ว ถ้าต้องแก้หรือลบ ให้ถอยสถานะในหน้าติดตามเบิกจ่ายก่อน', 'VALIDATION');
 }
